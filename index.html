@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>かんたんシフト表（11日〜翌10日）</title>
+	<link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+	<div class="container">
+		<!-- ヘッダー -->
+		<header class="app-header">
+			<div class="header-top">
+				<h1>📅 シフト管理（11日〜翌10日）</h1>
+				<div class="view-tabs">
+					<button id="tabDay" class="tab-btn active" onclick="switchView('day')">日程から入力</button>
+					<button id="tabAll" class="tab-btn" onclick="switchView('all')">1ヶ月全体表</button>
+				</div>
+			</div>
+
+			<!-- 月の切り替え -->
+			<div class="period-bar">
+				<button class="nav-btn" onclick="changePeriod(-1)">◀ 前の月</button>
+				<span class="period-title" id="periodLabel"></span>
+				<button class="nav-btn" onclick="changePeriod(1)">次の月 ▶</button>
+			</div>
+		</header>
+
+		<!-- スタッフ管理＆データ共有バー -->
+		<section class="sub-bar">
+			<div class="staff-form">
+				<input type="text" id="staffInput" placeholder="スタッフ名を入力（例：田中）">
+				<button class="btn-primary" onclick="addStaff()">＋ スタッフ追加</button>
+			</div>
+			<div class="data-actions">
+				<button class="btn-light" onclick="exportBackup()">📤 共有保存</button>
+				<button class="btn-light" onclick="document.getElementById('importFile').click()">📥 読込</button>
+				<input type="file" id="importFile" accept=".json" hidden onchange="importBackup(event)">
+				<button class="btn-gcal" onclick="exportGoogleCalendarCSV()">📅 カレンダー用CSV</button>
+				<button class="btn-excel" onclick="exportCSV()">📊 Excel用CSV</button>
+			</div>
+		</section>
+
+		<!-- 画面①：日程を選んで時間一覧から決めるメイン画面 -->
+		<main id="dayView">
+			<div class="step-label">STEP 1：日程を選んでください</div>
+			<div class="calendar-box">
+				<div class="week-header">
+					<div class="sun-text">日</div>
+					<div>月</div>
+					<div>火</div>
+					<div>水</div>
+					<div>木</div>
+					<div>金</div>
+					<div class="sat-text">土</div>
+				</div>
+				<div class="date-grid" id="dateGrid"></div>
+			</div>
+
+			<div class="step-header">
+				<div class="step-label">STEP 2：<span id="selectedDateTitle" class="highlight-date"></span> のシフト</div>
+				<div class="day-summary" id="daySummary"></div>
+			</div>
+
+			<div class="staff-grid" id="staffDayCards"></div>
+		</main>
+
+		<!-- 画面②：1ヶ月全体一覧表（PCでの全体確認用） -->
+		<main id="allView" style="display: none;">
+			<div class="table-card">
+				<table id="pcTable"></table>
+			</div>
+		</main>
+	</div>
+
+	<!-- 時間一覧選択モーダル -->
+	<div class="modal-overlay" id="modalBg" onclick="if(event.target===this) closeModal()">
+		<div class="modal-sheet">
+			<div class="modal-header">
+				<h2 id="modalTitle">時間を選択</h2>
+				<button class="close-x" onclick="closeModal()">✕</button>
+			</div>
+
+			<div class="modal-body">
+				<!-- 削除・休みクイック操作バー -->
+				<div class="quick-status-bar">
+					<button class="opt-off" onclick="setOff('公休')">公休（休み）</button>
+					<button class="opt-req" onclick="setOff('希望休')">希望休</button>
+					<button class="opt-clear" onclick="clearShift()">🗑 シフト削除</button>
+				</div>
+
+				<p class="modal-hint">▼ 時間一覧からタップして選択</p>
+				<div class="time-option-list" id="timeOptionList"></div>
+
+				<details class="custom-time-box">
+					<summary>その他の時間を手入力する</summary>
+					<div class="custom-inner">
+						<div class="manual-row">
+							<input type="time" id="startTime" value="09:00">
+							<span>〜</span>
+							<input type="time" id="endTime" value="17:00">
+							<button class="btn-primary" onclick="saveCustomTime()">決定</button>
+						</div>
+					</div>
+				</details>
+
+				<button class="btn-gcal-modal" onclick="sendSingleToGoogleCalendar()">
+					📅 このシフトをGoogleカレンダーに送る
+				</button>
+			</div>
+		</div>
+	</div>
+
+	<script>
+		// よく使う時間一覧（自由に変更できます）
+		const TIME_PRESETS = [
+			{ label: '早番', start: '09:00', end: '14:00' },
+			{ label: '早番ロング', start: '09:00', end: '17:00' },
+			{ label: '日勤', start: '10:00', end: '18:00' },
+			{ label: '通し', start: '10:00', end: '19:00' },
+			{ label: '中番', start: '12:00', end: '20:00' },
+			{ label: '遅番', start: '13:00', end: '21:00' },
+			{ label: '夕方〜', start: '17:00', end: '22:00' },
+			{ label: '夜勤', start: '18:00', end: '23:00' }
+		];
+
+		let monthOffset = 1; // 1 = 翌月11日〜翌々月10日
+		let selectedDayIdx = 0;
+		let staffList = JSON.parse(localStorage.getItem('easy_shift_staff')) || ['田中', '佐藤', '鈴木'];
+		let shiftData = JSON.parse(localStorage.getItem('easy_shift_data')) || {};
+		let currentEditKey = '';
+		let currentEditYMD = '';
+		let currentEditStaff = '';
+		const weeks = ['日', '月', '火', '水', '木', '金', '土'];
+
+		function getPeriodDates(offset) {
+			const now = new Date();
+			const start = new Date(now.getFullYear(), now.getMonth() + offset, 11);
+			const end = new Date(now.getFullYear(), now.getMonth() + offset + 1, 10);
+			const dates = [];
+			for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+				dates.push(new Date(d));
+			}
+			return { start, end, dates };
+		}
+
+		function formatYMD(d) {
+			return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+		}
+
+		function calcHours(s, e) {
+			if (!s || !e) return 0;
+			const [sh, sm] = s.split(':').map(Number);
+			const [eh, em] = e.split(':').map(Number);
+			let diff = (eh * 60 + em) - (sh * 60 + sm);
+			if (diff < 0) diff += 1440;
+			return diff / 60;
+		}
+
+		function saveAll() {
+			localStorage.setItem('easy_shift_staff', JSON.stringify(staffList));
+			localStorage.setItem('easy_shift_data', JSON.stringify(shiftData));
+		}
+
+		function switchView(mode) {
+			document.getElementById('dayView').style.display = mode === 'day' ? 'block' : 'none';
+			document.getElementById('allView').style.display = mode === 'all' ? 'block' : 'none';
+			document.getElementById('tabDay').classList.toggle('active', mode === 'day');
+			document.getElementById('tabAll').classList.toggle('active', mode === 'all');
+		}
+
+		function render() {
+			const { start, end, dates } = getPeriodDates(monthOffset);
+			document.getElementById('periodLabel').textContent =
+				`${start.getFullYear()}年${start.getMonth() + 1}月11日 〜 ${end.getMonth() + 1}月10日`;
+
+			if (selectedDayIdx >= dates.length) selectedDayIdx = 0;
+			renderDateGrid(dates);
+			renderDayCards(dates);
+			renderAllTable(dates);
+		}
+
+		// STEP1：7列（日〜土）のカレンダー形式で日程を描画
+		function renderDateGrid(dates) {
+			const grid = document.getElementById('dateGrid');
+			let html = '';
+
+			const firstDayOfWeek = dates[0].getDay();
+			for (let i = 0; i < firstDayOfWeek; i++) {
+				html += `<div class="date-empty"></div>`;
+			}
+
+			dates.forEach((d, idx) => {
+				const w = d.getDay();
+				const ymd = formatYMD(d);
+				const isSelected = idx === selectedDayIdx ? 'selected' : '';
+				const dayCls = w === 0 ? 'sun' : (w === 6 ? 'sat' : '');
+
+				let count = 0;
+				staffList.forEach(s => {
+					const item = shiftData[`${ymd}_${s}`];
+					if (item && item.type === 'work') count++;
+				});
+
+				const showMonth = (idx === 0 || d.getDate() === 1) ? `<span class="chip-month">${d.getMonth() + 1}/</span>` : '';
+
+				html += `
+        <button class="date-cell ${dayCls} ${isSelected}" onclick="selectDate(${idx})">
+          <div class="cell-date-num">${showMonth}${d.getDate()}</div>
+          <div class="cell-count ${count > 0 ? 'has-people' : ''}">${count > 0 ? count + '名' : '-'}</div>
+        </button>
+      `;
+			});
+			grid.innerHTML = html;
+		}
+
+		function selectDate(idx) {
+			selectedDayIdx = idx;
+			const { dates } = getPeriodDates(monthOffset);
+			renderDateGrid(dates);
+			renderDayCards(dates);
+		}
+
+		// STEP2：選んだ日のスタッフごとのカード表示
+		function renderDayCards(dates) {
+			const d = dates[selectedDayIdx];
+			const ymd = formatYMD(d);
+			const w = d.getDay();
+			document.getElementById('selectedDateTitle').textContent =
+				`${d.getMonth() + 1}月${d.getDate()}日(${weeks[w]})`;
+
+			const container = document.getElementById('staffDayCards');
+			let html = '';
+			let workingCount = 0;
+
+			staffList.forEach((staff, idx) => {
+				const item = shiftData[`${ymd}_${staff}`];
+				let statusHtml = '<span class="status-empty">未定</span>';
+				let cardState = '';
+				let deleteShiftBtn = '';
+
+				if (item) {
+					// シフトまたは休みが入っている場合は直接「取消」ボタンを表示
+					deleteShiftBtn = `<button class="btn-cancel-shift" onclick="deleteShiftDirect('${ymd}','${esc(staff)}')" title="この日の予定を消す">取消</button>`;
+
+					if (item.type === 'off') {
+						statusHtml = `<span class="status-off">${esc(item.label)}</span>`;
+						cardState = 'is-off';
+					} else {
+						workingCount++;
+						const labelTag = item.label ? `<span class="shift-tag">${esc(item.label)}</span>` : '';
+						statusHtml = `${labelTag}<span class="status-time">${item.start} 〜 ${item.end}</span>`;
+						cardState = 'is-work';
+					}
+				}
+
+				html += `
+        <div class="staff-card ${cardState}">
+          <div class="staff-info">
+            <div class="staff-name-row">
+              <span class="staff-name">${esc(staff)}</span>
+              <button class="btn-del-small" onclick="removeStaff(${idx})">名簿削除</button>
+            </div>
+            <div class="staff-status">${statusHtml}</div>
+          </div>
+          <div class="card-actions">
+            ${deleteShiftBtn}
+            <button class="btn-select-time" onclick="openModal('${ymd}','${esc(staff)}')">${item ? '変更' : '時間を選ぶ'}</button>
+          </div>
+        </div>
+      `;
+			});
+
+			document.getElementById('daySummary').textContent = `出勤：${workingCount}名`;
+			container.innerHTML = html;
+		}
+
+		// カードから直接シフトを削除する処理
+		function deleteShiftDirect(ymd, staff) {
+			const key = `${ymd}_${staff}`;
+			if (!shiftData[key]) return;
+			delete shiftData[key];
+			saveAll();
+			render();
+		}
+
+		// 1ヶ月全体一覧表
+		function renderAllTable(dates) {
+			const table = document.getElementById('pcTable');
+			let html = '<thead><tr><th class="sticky-col">スタッフ名</th>';
+			dates.forEach((d, idx) => {
+				const w = d.getDay();
+				const cls = w === 0 ? 'sun' : (w === 6 ? 'sat' : '');
+				html += `<th class="${cls}" style="cursor:pointer" onclick="switchView('day');selectDate(${idx})">${d.getMonth() + 1}/${d.getDate()}<br>(${weeks[w]})</th>`;
+			});
+			html += '<th>出勤</th><th>合計</th></tr></thead><tbody>';
+
+			staffList.forEach(staff => {
+				let days = 0, hours = 0;
+				html += `<tr><td class="sticky-col">${esc(staff)}</td>`;
+				dates.forEach(d => {
+					const ymd = formatYMD(d);
+					const item = shiftData[`${ymd}_${staff}`];
+					const w = d.getDay();
+					const cls = w === 0 ? 'sun' : (w === 6 ? 'sat' : '');
+					let cell = '<span class="tbl-empty">-</span>';
+					if (item) {
+						if (item.type === 'off') {
+							cell = `<span class="tbl-off">${esc(item.label)}</span>`;
+						} else {
+							days++;
+							hours += calcHours(item.start, item.end);
+							cell = `<span class="tbl-time">${item.start}<br>${item.end}</span>`;
+						}
+					}
+					html += `<td class="tbl-cell ${cls}" onclick="openModal('${ymd}','${esc(staff)}')">${cell}</td>`;
+				});
+				html += `<td><strong>${days}日</strong></td><td><strong>${hours.toFixed(1)}h</strong></td></tr>`;
+			});
+			html += '</tbody>';
+			table.innerHTML = html;
+		}
+
+		function openModal(ymd, staff) {
+			currentEditKey = `${ymd}_${staff}`;
+			currentEditYMD = ymd;
+			currentEditStaff = staff;
+			const [y, m, d] = ymd.split('-');
+			document.getElementById('modalTitle').textContent = `${Number(m)}月${Number(d)}日：${staff} さん`;
+
+			const existing = shiftData[currentEditKey];
+			const listEl = document.getElementById('timeOptionList');
+			let html = '';
+
+			TIME_PRESETS.forEach(p => {
+				const isCurrent = existing && existing.type === 'work' && existing.start === p.start && existing.end === p.end;
+				html += `
+        <button class="time-option-btn ${isCurrent ? 'active-opt' : ''}" onclick="setQuick('${p.start}','${p.end}','${p.label}')">
+          <span class="opt-label">${p.label}</span>
+          <span class="opt-time">${p.start} 〜 ${p.end}</span>
+        </button>
+      `;
+			});
+			listEl.innerHTML = html;
+
+			document.getElementById('startTime').value = (existing && existing.start) ? existing.start : '09:00';
+			document.getElementById('endTime').value = (existing && existing.end) ? existing.end : '17:00';
+			document.getElementById('modalBg').style.display = 'flex';
+		}
+
+		function closeModal() {
+			document.getElementById('modalBg').style.display = 'none';
+		}
+
+		function setQuick(s, e, label = '') {
+			shiftData[currentEditKey] = { type: 'work', start: s, end: e, label: label };
+			saveAll();
+			closeModal();
+			render();
+		}
+
+		function setOff(label) {
+			shiftData[currentEditKey] = { type: 'off', label: label };
+			saveAll();
+			closeModal();
+			render();
+		}
+
+		function clearShift() {
+			delete shiftData[currentEditKey];
+			saveAll();
+			closeModal();
+			render();
+		}
+
+		function saveCustomTime() {
+			const s = document.getElementById('startTime').value;
+			const e = document.getElementById('endTime').value;
+			if (!s || !e) return;
+			setQuick(s, e, '');
+		}
+
+		function changePeriod(diff) {
+			monthOffset += diff;
+			selectedDayIdx = 0;
+			render();
+		}
+
+		function addStaff() {
+			const input = document.getElementById('staffInput');
+			const name = input.value.trim();
+			if (!name) return;
+			if (staffList.includes(name)) { alert('すでに同じ名前があります'); return; }
+			staffList.push(name);
+			input.value = '';
+			saveAll();
+			render();
+		}
+
+		function removeStaff(idx) {
+			if (!confirm(`「${staffList[idx]}」さんをスタッフ名簿から削除しますか？`)) return;
+			staffList.splice(idx, 1);
+			saveAll();
+			render();
+		}
+
+		function sendSingleToGoogleCalendar() {
+			const existing = shiftData[currentEditKey];
+			const s = (existing && existing.start) ? existing.start : document.getElementById('startTime').value;
+			const e = (existing && existing.end) ? existing.end : document.getElementById('endTime').value;
+			if (!s || !e) { alert('先に時間を選択してください'); return; }
+
+			const dateCompact = currentEditYMD.replace(/-/g, '');
+			const startCompact = `${dateCompact}T${s.replace(':', '')}00`;
+			let endDateCompact = dateCompact;
+			if (e < s) {
+				const nextDay = new Date(currentEditYMD);
+				nextDay.setDate(nextDay.getDate() + 1);
+				endDateCompact = formatYMD(nextDay).replace(/-/g, '');
+			}
+			const endCompact = `${endDateCompact}T${e.replace(':', '')}00`;
+
+			const title = encodeURIComponent(`シフト（${currentEditStaff}）`);
+			const details = encodeURIComponent(`勤務時間: ${s} 〜 ${e}`);
+			window.open(`https://calendar.google.com/calendar/render?action=TEMPLATE&text=${title}&dates=${startCompact}/${endCompact}&details=${details}`, '_blank');
+		}
+
+		function exportGoogleCalendarCSV() {
+			const targetStaff = prompt(
+				`誰のシフトをGoogleカレンダー用CSVに出力しますか？\n（全員分出す場合は空欄のままOK）\n\nスタッフ: ${staffList.join(', ')}`,
+				staffList[0] || ''
+			);
+			if (targetStaff === null) return;
+
+			const { start, dates } = getPeriodDates(monthOffset);
+			let csv = '\uFEFFSubject,Start Date,Start Time,End Date,End Time,All Day Event,Description\n';
+			let count = 0;
+
+			dates.forEach(d => {
+				const ymd = formatYMD(d);
+				const slashDate = `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+				staffList.forEach(staff => {
+					if (targetStaff.trim() !== '' && staff !== targetStaff.trim()) return;
+					const item = shiftData[`${ymd}_${staff}`];
+					if (!item) return;
+					if (item.type === 'work') {
+						let endSlashDate = slashDate;
+						if (item.end < item.start) {
+							const nextD = new Date(d);
+							nextD.setDate(nextD.getDate() + 1);
+							endSlashDate = `${nextD.getFullYear()}/${nextD.getMonth() + 1}/${nextD.getDate()}`;
+						}
+						csv += `シフト（${staff}）,${slashDate},${item.start},${endSlashDate},${item.end},False,シフト表より出力\n`;
+						count++;
+					} else if (item.type === 'off') {
+						csv += `${item.label}（${staff}）,${slashDate},,${slashDate},,True,シフト表より出力\n`;
+						count++;
+					}
+				});
+			});
+
+			if (count === 0) { alert('出力するデータがありません'); return; }
+			const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+			const a = document.createElement('a');
+			a.href = URL.createObjectURL(blob);
+			a.download = `gcal_${targetStaff.trim() || '全員'}_${formatYMD(start)}.csv`;
+			a.click();
+		}
+
+		function exportBackup() {
+			const blob = new Blob([JSON.stringify({ staffList, shiftData })], { type: 'application/json' });
+			const a = document.createElement('a');
+			a.href = URL.createObjectURL(blob);
+			a.download = `shift_backup_${formatYMD(new Date())}.json`;
+			a.click();
+		}
+
+		function importBackup(e) {
+			const file = e.target.files[0];
+			if (!file) return;
+			const reader = new FileReader();
+			reader.onload = ev => {
+				try {
+					const parsed = JSON.parse(ev.target.result);
+					if (parsed.staffList && parsed.shiftData) {
+						staffList = parsed.staffList;
+						shiftData = parsed.shiftData;
+						saveAll();
+						render();
+						alert('読み込みました！');
+					}
+				} catch { alert('ファイルを読み込めませんでした'); }
+			};
+			reader.readAsText(file);
+		}
+
+		function exportCSV() {
+			const { start, end, dates } = getPeriodDates(monthOffset);
+			let csv = '\uFEFFスタッフ名,' + dates.map(d => `${d.getMonth() + 1}/${d.getDate()}(${weeks[d.getDay()]})`).join(',') + ',出勤日数,合計時間\n';
+			staffList.forEach(staff => {
+				let days = 0, hours = 0;
+				const row = [staff];
+				dates.forEach(d => {
+					const item = shiftData[`${formatYMD(d)}_${staff}`];
+					if (!item) row.push('');
+					else if (item.type === 'off') row.push(item.label);
+					else { days++; hours += calcHours(item.start, item.end); row.push(`${item.start}-${item.end}`); }
+				});
+				row.push(`${days}日`, `${hours.toFixed(1)}h`);
+				csv += row.join(',') + '\n';
+			});
+			const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+			const a = document.createElement('a');
+			a.href = URL.createObjectURL(blob);
+			a.download = `shift_${formatYMD(start)}_${formatYMD(end)}.csv`;
+			a.click();
+		}
+
+		function esc(str) {
+			return str.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+		}
+
+		render();
+	</script>
+
+</body>
+
+</html>
